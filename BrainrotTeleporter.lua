@@ -4,7 +4,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 
-local SCRIPT_URL = "https://raw.githubusercontent.com/xhbjzcfeehnums/Brainrot-Teleporter/main/BrainrotTeleporter.lua"
+local SCRIPT_URL = "https://raw.githubusercontent.com/xhbjzcfeehnums/Brainrot-Teleporter/refs/heads/main/BrainrotTeleporter.lua"
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
