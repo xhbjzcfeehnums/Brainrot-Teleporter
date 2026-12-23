@@ -1,56 +1,97 @@
+-- BRAINROT TELEPORTER V5.4
+-- PART 1 OF 3
+
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 
-local SCRIPT_URL = "https://raw.githubusercontent.com/xhbjzcfeehnums/Brainrot-Teleporter/refs/heads/main/BrainrotTeleporter.lua"
-
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local brainrots = workspace:WaitForChild("Brainrots",15)
-local Bases = workspace:WaitForChild("Bases",15)
+local brainrots = workspace:WaitForChild("Brainrots", 15)
+local Bases = workspace:WaitForChild("Bases", 15)
 
-local startupState
-pcall(function()
-    if getgenv then
-        startupState = getgenv().BrainrotTeleporterState
-        getgenv().BrainrotTeleporterState = nil
+local SCRIPT_URL = "https://raw.githubusercontent.com/xhbjzcfeehnums/Brainrot-Teleporter/refs/heads/main/BrainrotTeleporter.lua"
+local STATE_FILE = "BrainrotTeleporterState.json"
+
+-- Persistent state
+local function loadState()
+    local state
+
+    pcall(function()
+        if isfile and readfile and isfile(STATE_FILE) then
+            state = HttpService:JSONDecode(readfile(STATE_FILE))
+        end
+    end)
+
+    if not state then
+        pcall(function()
+            if getgenv then
+                state = getgenv().BrainrotTeleporterState
+            end
+        end)
     end
-end)
 
-local oldGui = playerGui:FindFirstChild("BrainrotTeleporter")
-if oldGui then oldGui:Destroy() end
+    return type(state) == "table" and state or {}
+end
+
+local startupState = loadState()
 
 local currentSort = "A-Z"
 local selectedVariation = "All"
-local selectedCatalog = startupState and startupState.target or nil
-local dropdownOpen = false
-local currentTab = "Server"
-local autoHopEnabled = startupState and startupState.enabled == true or false
+local selectedCatalog = startupState.target
+local autoHopEnabled = startupState.enabled == true
 local hopBusy = false
 local visitedServers = {}
+local currentTab = "Server"
+local dropdownOpen = false
+
+local function saveState()
+    local state = {
+        target = selectedCatalog,
+        enabled = autoHopEnabled
+    }
+
+    pcall(function()
+        if writefile then
+            writefile(STATE_FILE, HttpService:JSONEncode(state))
+        end
+    end)
+
+    pcall(function()
+        if getgenv then
+            getgenv().BrainrotTeleporterState = state
+        end
+    end)
+end
+
+local oldGui = playerGui:FindFirstChild("BrainrotTeleporter")
+if oldGui then
+    oldGui:Destroy()
+end
 
 local rarityRanks = {
-    Common=1,Uncommon=2,Rare=3,Epic=4,
-    Legendary=5,Mythic=6,God=7,Secret=8,OG=9
+    Common = 1, Uncommon = 2, Rare = 3, Epic = 4,
+    Legendary = 5, Mythic = 6, God = 7, Secret = 8, OG = 9
 }
 
 local variations = {
-    "All","Normal","Gold","Diamond",
-    "Galaxy","Lava","Rainbow","LuckyBlocks"
+    "All", "Normal", "Gold", "Diamond",
+    "Galaxy", "Lava", "Rainbow", "LuckyBlocks"
 }
 
 local variationColors = {
-    Normal=Color3.fromRGB(160,160,160),
-    Gold=Color3.fromRGB(255,205,45),
-    Diamond=Color3.fromRGB(60,220,255),
-    Galaxy=Color3.fromRGB(175,85,255),
-    Lava=Color3.fromRGB(255,90,45),
-    Rainbow=Color3.fromRGB(255,100,190),
-    LuckyBlocks=Color3.fromRGB(185,185,185)
+    Normal = Color3.fromRGB(160,160,160),
+    Gold = Color3.fromRGB(255,205,45),
+    Diamond = Color3.fromRGB(60,220,255),
+    Galaxy = Color3.fromRGB(175,85,255),
+    Lava = Color3.fromRGB(255,90,45),
+    Rainbow = Color3.fromRGB(255,100,190),
+    LuckyBlocks = Color3.fromRGB(185,185,185)
 }
 
+-- GUI
 local gui = Instance.new("ScreenGui")
 gui.Name = "BrainrotTeleporter"
 gui.ResetOnSpawn = false
@@ -126,6 +167,7 @@ openButton.Activated:Connect(function()
     openButton.Visible = false
 end)
 
+-- Tabs
 local serverTab = Instance.new("TextButton")
 serverTab.Size = UDim2.new(0.5,-7,0,30)
 serverTab.Position = UDim2.fromOffset(10,43)
@@ -197,6 +239,123 @@ end
 local search = makeSearch(serverPanel,"Search brainrots...")
 local catalogSearch = makeSearch(catalogPanel,"Search catalogue...")
 
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1,-20,0,25)
+status.Position = UDim2.new(0,10,1,-35)
+status.BackgroundTransparency = 1
+status.Text = "Loading brainrots..."
+status.TextColor3 = Color3.fromRGB(160,160,170)
+status.TextSize = 12
+status.Font = Enum.Font.Gotham
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Parent = main
+
+local function escapeRichText(value)
+    value = tostring(value)
+    value = value:gsub("&","&amp;"):gsub("<","&lt;")
+    value = value:gsub(">","&gt;"):gsub('"',"&quot;")
+    return value
+end
+
+local function findChildIgnoreCase(parent,wantedName)
+    if not parent then return nil end
+    wantedName = wantedName:lower()
+    for _,child in ipairs(parent:GetDescendants()) do
+        if child.Name:lower() == wantedName then
+            return child
+        end
+    end
+    return nil
+end
+
+local function getMoneyPerSecond(model)
+    local cash = findChildIgnoreCase(model,"CharCash")
+    if cash and (cash:IsA("TextLabel")
+        or cash:IsA("TextButton") or cash:IsA("TextBox")) then
+        return cash.Text
+    end
+    return "N/A"
+end
+
+local function getIncomeNumber(value)
+    local s = tostring(value):upper():gsub(",",""):gsub("%s","")
+    local numberText,suffix = s:match("(%d+%.?%d*)([KMBT]?)")
+    local n = tonumber(numberText)
+    if not n then return -1 end
+    local mult = {K=1e3,M=1e6,B=1e9,T=1e12}
+    return n*(mult[suffix] or 1)
+end
+
+local rarityColors = {
+    Common="rgb(160,160,160)", Uncommon="rgb(50,220,90)",
+    Rare="rgb(65,140,255)", Epic="rgb(180,70,255)",
+    Legendary="rgb(255,220,40)", Mythic="rgb(255,45,45)",
+    Secret="rgb(0,0,0)", OG="rgb(255,100,190)"
+}
+
+local rainbowColors = {
+    "rgb(255,50,50)","rgb(255,150,40)","rgb(255,240,50)",
+    "rgb(50,255,80)","rgb(50,150,255)","rgb(160,70,255)"
+}
+
+local function getRarity(model)
+    return tostring(model:GetAttribute("RarityType") or "Unknown")
+end
+
+local function getRarityRichText(rarity)
+    if rarity == "God" then
+        local result = ""
+        for i=1,#rarity do
+            result = result..'<font color="'..
+                (rainbowColors[i] or "rgb(255,255,255)")..'">'..
+                escapeRichText(rarity:sub(i,i))..'</font>'
+        end
+        return result
+    end
+    if rarity == "Secret" then
+        return '<font color="rgb(0,0,0)" bgcolor="rgb(230,230,230)">Secret</font>'
+    end
+    return '<font color="'..(rarityColors[rarity] or "rgb(200,200,200)")..'">'..
+        escapeRichText(rarity)..'</font>'
+end
+
+local function teleportTo(model)
+    if not model or not model:IsA("Model") then return end
+    if not brainrots or not model:IsDescendantOf(brainrots) then
+        status.Text = "Brainrot no longer exists!"
+        return
+    end
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then
+        status.Text = "Character root not found!"
+        return
+    end
+    root.CFrame = model:GetPivot()*CFrame.new(0,5,0)
+    status.Text = "Teleported to: "..model.Name
+end
+
+local function sortBrainrots(models)
+    table.sort(models,function(a,b)
+        if currentSort == "A-Z" then
+            return a.Name:lower() < b.Name:lower()
+        elseif currentSort == "Z-A" then
+            return a.Name:lower() > b.Name:lower()
+        elseif currentSort == "Best Rarity" then
+            local x = rarityRanks[getRarity(a)] or 0
+            local y = rarityRanks[getRarity(b)] or 0
+            if x == y then return a.Name:lower() < b.Name:lower() end
+            return x > y
+        else
+            local x = getIncomeNumber(getMoneyPerSecond(a))
+            local y = getIncomeNumber(getMoneyPerSecond(b))
+            if x == y then return a.Name:lower() < b.Name:lower() end
+            return x > y
+        end
+    end)
+end
+
+-- Server list controls
 local sortOptions = {"A-Z","Z-A","Best Rarity","Most Income"}
 local sortButtons = {}
 local refreshList
@@ -289,179 +448,6 @@ padding.PaddingRight = UDim.new(0,7)
 padding.PaddingBottom = UDim.new(0,7)
 padding.Parent = list
 
-local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1,-20,0,25)
-status.Position = UDim2.new(0,10,1,-35)
-status.BackgroundTransparency = 1
-status.Text = "Loading brainrots..."
-status.TextColor3 = Color3.fromRGB(160,160,170)
-status.TextSize = 12
-status.Font = Enum.Font.Gotham
-status.TextXAlignment = Enum.TextXAlignment.Left
-status.Parent = main
-
-local function escapeRichText(value)
-    value = tostring(value)
-    value = value:gsub("&","&amp;"):gsub("<","&lt;")
-    value = value:gsub(">","&gt;"):gsub('"',"&quot;")
-    return value
-end
-
-local function findChildIgnoreCase(parent,wantedName)
-    if not parent then return nil end
-    wantedName = wantedName:lower()
-    for _,child in ipairs(parent:GetDescendants()) do
-        if child.Name:lower() == wantedName then
-            return child
-        end
-    end
-    return nil
-end
-
-local function getMoneyPerSecond(model)
-    local cash = findChildIgnoreCase(model,"CharCash")
-    if cash and (cash:IsA("TextLabel")
-        or cash:IsA("TextButton") or cash:IsA("TextBox")) then
-        return cash.Text
-    end
-    return "N/A"
-end
-
-local function getIncomeNumber(value)
-    local s = tostring(value):upper():gsub(",",""):gsub("%s","")
-    local numberText,suffix = s:match("(%d+%.?%d*)([KMBT]?)")
-    local n = tonumber(numberText)
-    if not n then return -1 end
-    local mult = {K=1e3,M=1e6,B=1e9,T=1e12}
-    return n*(mult[suffix] or 1)
-end
-
-local rarityColors = {
-    Common="rgb(160,160,160)",Uncommon="rgb(50,220,90)",
-    Rare="rgb(65,140,255)",Epic="rgb(180,70,255)",
-    Legendary="rgb(255,220,40)",Mythic="rgb(255,45,45)",
-    Secret="rgb(0,0,0)",OG="rgb(255,100,190)"
-}
-
-local rainbowColors = {
-    "rgb(255,50,50)","rgb(255,150,40)","rgb(255,240,50)",
-    "rgb(50,255,80)","rgb(50,150,255)","rgb(160,70,255)"
-}
-
-local function getRarity(model)
-    return tostring(model:GetAttribute("RarityType") or "Unknown")
-end
-
-local function getRarityRichText(rarity)
-    if rarity == "God" then
-        local result = ""
-        for i=1,#rarity do
-            result = result..'<font color="'..
-                (rainbowColors[i] or "rgb(255,255,255)")..'">'..
-                escapeRichText(rarity:sub(i,i))..'</font>'
-        end
-        return result
-    end
-    if rarity == "Secret" then
-        return '<font color="rgb(0,0,0)" bgcolor="rgb(230,230,230)">Secret</font>'
-    end
-    return '<font color="'..(rarityColors[rarity] or "rgb(200,200,200)")..'">'..
-        escapeRichText(rarity)..'</font>'
-end
-
-local function teleportTo(model)
-    if not model or not model:IsA("Model") then return end
-    if not brainrots or not model:IsDescendantOf(brainrots) then
-        status.Text = "Brainrot no longer exists!"
-        return
-    end
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not root then
-        status.Text = "Character root not found!"
-        return
-    end
-    root.CFrame = model:GetPivot()*CFrame.new(0,5,0)
-    status.Text = "Teleported to: "..model.Name
-end
-
-local function sortBrainrots(models)
-    table.sort(models,function(a,b)
-        if currentSort == "A-Z" then
-            return a.Name:lower() < b.Name:lower()
-        elseif currentSort == "Z-A" then
-            return a.Name:lower() > b.Name:lower()
-        elseif currentSort == "Best Rarity" then
-            local x = rarityRanks[getRarity(a)] or 0
-            local y = rarityRanks[getRarity(b)] or 0
-            if x == y then return a.Name:lower() < b.Name:lower() end
-            return x > y
-        else
-            local x = getIncomeNumber(getMoneyPerSecond(a))
-            local y = getIncomeNumber(getMoneyPerSecond(b))
-            if x == y then return a.Name:lower() < b.Name:lower() end
-            return x > y
-        end
-    end)
-end
-
-local catalogHopButton = Instance.new("TextButton")
-catalogHopButton.Size = UDim2.new(1,-20,0,30)
-catalogHopButton.Position = UDim2.fromOffset(10,40)
-catalogHopButton.BackgroundColor3 = Color3.fromRGB(65,40,42)
-catalogHopButton.Text = "AUTO HOP: OFF | SELECT A BRAINROT FIRST"
-catalogHopButton.TextColor3 = Color3.new(1,1,1)
-catalogHopButton.TextSize = 11
-catalogHopButton.Font = Enum.Font.GothamBold
-catalogHopButton.Parent = catalogPanel
-Instance.new("UICorner",catalogHopButton).CornerRadius = UDim.new(0,6)
-
-local catalogSortButton = Instance.new("TextButton")
-catalogSortButton.Size = UDim2.new(0.5,-12,0,28)
-catalogSortButton.Position = UDim2.fromOffset(10,76)
-catalogSortButton.BackgroundColor3 = Color3.fromRGB(85,85,95)
-catalogSortButton.Text = "Sort: A-Z ▾"
-catalogSortButton.TextColor3 = Color3.new(1,1,1)
-catalogSortButton.TextSize = 11
-catalogSortButton.Font = Enum.Font.GothamBold
-catalogSortButton.Parent = catalogPanel
-Instance.new("UICorner",catalogSortButton).CornerRadius = UDim.new(0,6)
-
-local variationButton = Instance.new("TextButton")
-variationButton.Size = UDim2.new(0.5,-12,0,28)
-variationButton.Position = UDim2.new(0.5,2,0,76)
-variationButton.BackgroundColor3 = Color3.fromRGB(85,85,95)
-variationButton.Text = "Variation: All ▾"
-variationButton.TextColor3 = Color3.new(1,1,1)
-variationButton.TextSize = 11
-variationButton.Font = Enum.Font.GothamBold
-variationButton.Parent = catalogPanel
-Instance.new("UICorner",variationButton).CornerRadius = UDim.new(0,6)
-
-local catalogList = Instance.new("ScrollingFrame")
-catalogList.Size = UDim2.new(1,-20,1,-145)
-catalogList.Position = UDim2.fromOffset(10,110)
-catalogList.BackgroundColor3 = Color3.fromRGB(20,20,26)
-catalogList.BorderSizePixel = 0
-catalogList.ScrollBarThickness = 5
-catalogList.ScrollBarImageColor3 = Color3.fromRGB(255,45,80)
-catalogList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-catalogList.CanvasSize = UDim2.new(0,0,0,0)
-catalogList.Parent = catalogPanel
-Instance.new("UICorner",catalogList).CornerRadius = UDim.new(0,7)
-
-local catalogLayout = Instance.new("UIListLayout")
-catalogLayout.Padding = UDim.new(0,6)
-catalogLayout.SortOrder = Enum.SortOrder.LayoutOrder
-catalogLayout.Parent = catalogList
-
-local catalogPadding = Instance.new("UIPadding")
-catalogPadding.PaddingTop = UDim.new(0,7)
-catalogPadding.PaddingLeft = UDim.new(0,7)
-catalogPadding.PaddingRight = UDim.new(0,7)
-catalogPadding.PaddingBottom = UDim.new(0,7)
-catalogPadding.Parent = catalogList
-
 local function clearButtons(parent)
     for _,child in ipairs(parent:GetChildren()) do
         if child:IsA("TextButton") or child:IsA("TextLabel") then
@@ -543,6 +529,71 @@ refreshList = function()
     status.Text = #models.." brainrots found | Sort: "..currentSort
 end
 
+search:GetPropertyChangedSignal("Text"):Connect(function()
+    refreshList()
+end)
+
+-- Catalogue controls
+local catalogHopButton = Instance.new("TextButton")
+catalogHopButton.Size = UDim2.new(1,-20,0,30)
+catalogHopButton.Position = UDim2.fromOffset(10,40)
+catalogHopButton.BackgroundColor3 = Color3.fromRGB(65,40,42)
+catalogHopButton.Text = "AUTO HOP: OFF | SELECT A BRAINROT FIRST"
+catalogHopButton.TextColor3 = Color3.new(1,1,1)
+catalogHopButton.TextSize = 11
+catalogHopButton.Font = Enum.Font.GothamBold
+catalogHopButton.Parent = catalogPanel
+Instance.new("UICorner",catalogHopButton).CornerRadius = UDim.new(0,6)
+
+local catalogSortButton = Instance.new("TextButton")
+catalogSortButton.Size = UDim2.new(0.5,-12,0,28)
+catalogSortButton.Position = UDim2.fromOffset(10,76)
+catalogSortButton.BackgroundColor3 = Color3.fromRGB(85,85,95)
+catalogSortButton.Text = "Sort: A-Z ▾"
+catalogSortButton.TextColor3 = Color3.new(1,1,1)
+catalogSortButton.TextSize = 11
+catalogSortButton.Font = Enum.Font.GothamBold
+catalogSortButton.Parent = catalogPanel
+Instance.new("UICorner",catalogSortButton).CornerRadius = UDim.new(0,6)
+
+local variationButton = Instance.new("TextButton")
+variationButton.Size = UDim2.new(0.5,-12,0,28)
+variationButton.Position = UDim2.new(0.5,2,0,76)
+variationButton.BackgroundColor3 = Color3.fromRGB(85,85,95)
+variationButton.Text = "Variation: All ▾"
+variationButton.TextColor3 = Color3.new(1,1,1)
+variationButton.TextSize = 11
+variationButton.Font = Enum.Font.GothamBold
+variationButton.Parent = catalogPanel
+Instance.new("UICorner",variationButton).CornerRadius = UDim.new(0,6)
+
+local catalogList = Instance.new("ScrollingFrame")
+catalogList.Size = UDim2.new(1,-20,1,-145)
+catalogList.Position = UDim2.fromOffset(10,110)
+catalogList.BackgroundColor3 = Color3.fromRGB(20,20,26)
+catalogList.BorderSizePixel = 0
+catalogList.ScrollBarThickness = 5
+catalogList.ScrollBarImageColor3 = Color3.fromRGB(255,45,80)
+catalogList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+catalogList.CanvasSize = UDim2.new(0,0,0,0)
+catalogList.Parent = catalogPanel
+Instance.new("UICorner",catalogList).CornerRadius = UDim.new(0,7)
+
+local catalogLayout = Instance.new("UIListLayout")
+catalogLayout.Padding = UDim.new(0,6)
+catalogLayout.SortOrder = Enum.SortOrder.LayoutOrder
+catalogLayout.Parent = catalogList
+
+local catalogPadding = Instance.new("UIPadding")
+catalogPadding.PaddingTop = UDim.new(0,7)
+catalogPadding.PaddingLeft = UDim.new(0,7)
+catalogPadding.PaddingRight = UDim.new(0,7)
+catalogPadding.PaddingBottom = UDim.new(0,7)
+catalogPadding.Parent = catalogList
+-- PART 2 OF 3
+
+local updateHopButton
+
 local function getCatalogEntries()
     local entries = {}
     local root = ReplicatedStorage:FindFirstChild("Brainrots")
@@ -553,9 +604,11 @@ local function getCatalogEntries()
             for _,model in ipairs(folder:GetChildren()) do
                 if model:IsA("Model") then
                     local alreadySpawned = false
+
                     if brainrots then
                         for _,spawned in ipairs(brainrots:GetChildren()) do
-                            if spawned:IsA("Model") and spawned.Name == model.Name then
+                            if spawned:IsA("Model")
+                            and spawned.Name == model.Name then
                                 alreadySpawned = true
                                 break
                             end
@@ -564,30 +617,31 @@ local function getCatalogEntries()
 
                     if not alreadySpawned then
                         table.insert(entries,{
-                            Name=model.Name,
-                            Variation=folder.Name,
-                            Color=variationColors[folder.Name],
-                            Rarity=getRarity(model),
-                            Income=getIncomeNumber(getMoneyPerSecond(model))
+                            Name = model.Name,
+                            Variation = folder.Name,
+                            Color = variationColors[folder.Name],
+                            Rarity = getRarity(model),
+                            Income = getIncomeNumber(getMoneyPerSecond(model))
                         })
                     end
                 end
             end
         end
     end
+
     return entries
 end
 
-local updateHopButton
-
 local function refreshCatalog()
     clearButtons(catalogList)
+
     local query = catalogSearch.Text:lower()
     local entries = {}
 
     for _,entry in ipairs(getCatalogEntries()) do
         local variationMatch = selectedVariation == "All"
             or entry.Variation == selectedVariation
+
         local searchMatch = entry.Name:lower():find(query,1,true)
 
         if variationMatch and searchMatch then
@@ -603,7 +657,9 @@ local function refreshCatalog()
         elseif currentSort == "Best Rarity" then
             local x = rarityRanks[a.Rarity] or 0
             local y = rarityRanks[b.Rarity] or 0
-            if x == y then return a.Name:lower() < b.Name:lower() end
+            if x == y then
+                return a.Name:lower() < b.Name:lower()
+            end
             return x > y
         else
             return a.Income > b.Income
@@ -629,9 +685,12 @@ local function refreshCatalog()
 
         b.Activated:Connect(function()
             selectedCatalog = entry.Name
+            saveState()
             status.Text = "Selected catalogue brainrot: "..entry.Name
             refreshCatalog()
-            if updateHopButton then updateHopButton() end
+            if updateHopButton then
+                updateHopButton()
+            end
         end)
     end
 
@@ -663,22 +722,37 @@ variationButton.Activated:Connect(function()
     refreshCatalog()
 end)
 
+-- Public server finder
 local function getRequestFunction()
-    if typeof(request) == "function" then return request end
-    if typeof(http_request) == "function" then return http_request end
-    if syn and typeof(syn.request) == "function" then return syn.request end
-    if http and typeof(http.request) == "function" then return http.request end
+    if typeof(request) == "function" then
+        return request
+    end
+    if typeof(http_request) == "function" then
+        return http_request
+    end
+    if syn and typeof(syn.request) == "function" then
+        return syn.request
+    end
+    if http and typeof(http.request) == "function" then
+        return http.request
+    end
     return nil
 end
 
 local function fetchServers(url)
     local req = getRequestFunction()
+
     if req then
-        local response = req({Url=url,Method="GET"})
+        local response = req({
+            Url = url,
+            Method = "GET"
+        })
+
         if response and response.Body then
             return HttpService:JSONDecode(response.Body)
         end
     end
+
     return HttpService:JSONDecode(game:HttpGet(url))
 end
 
@@ -686,7 +760,7 @@ local function findRandomServer()
     local cursor = ""
     local choices = {}
 
-    for page=1,4 do
+    for page = 1,4 do
         local url = "https://games.roblox.com/v1/games/"
             ..game.PlaceId.."/servers/Public?sortOrder=Asc&limit=100"
 
@@ -699,6 +773,7 @@ local function findRandomServer()
         end)
 
         if not ok or not data or not data.data then
+            warn("[Brainrot Teleporter] Server list request failed.")
             return nil
         end
 
@@ -711,7 +786,9 @@ local function findRandomServer()
         end
 
         cursor = data.nextPageCursor or ""
-        if cursor == "" then break end
+        if cursor == "" then
+            break
+        end
     end
 
     if #choices == 0 then
@@ -723,17 +800,25 @@ local function findRandomServer()
 end
 
 local function targetIsHere()
-    if not selectedCatalog or not brainrots then return false end
+    if not selectedCatalog or not brainrots then
+        return false
+    end
+
     for _,model in ipairs(brainrots:GetChildren()) do
         if model:IsA("Model") and model.Name == selectedCatalog then
             return true
         end
     end
+
     return false
 end
 
+-- Queue script reload before teleport
 local function queueScriptForTeleport()
-    local queueFunction = queue_on_teleport
+    saveState()
+
+    local queueFunction =
+        queue_on_teleport
         or queueonteleport
         or (syn and syn.queue_on_teleport)
 
@@ -742,15 +827,8 @@ local function queueScriptForTeleport()
         return false
     end
 
-    local state = HttpService:JSONEncode({
-        target=selectedCatalog,
-        enabled=true
-    })
-
     local queuedCode =
-        "if getgenv then getgenv().BrainrotTeleporterState = "
-        ..state.." end; "
-        .."if not game:IsLoaded() then game.Loaded:Wait() end; "
+        "if not game:IsLoaded() then game.Loaded:Wait() end; "
         .."loadstring(game:HttpGet("
         ..string.format("%q",SCRIPT_URL).."))()"
 
@@ -762,16 +840,20 @@ local function queueScriptForTeleport()
         warn("[Brainrot Teleporter] Queue failed: "..tostring(err))
         return false
     end
+
     return true
 end
 
+-- Owned base detection
 local function getBaseOwner(base)
     local attributeOwner = base:GetAttribute("Owner")
+
     if attributeOwner ~= nil then
         return tostring(attributeOwner)
     end
 
     local ownerObject = base:FindFirstChild("Owner")
+
     if ownerObject and ownerObject:IsA("ValueBase") then
         return tostring(ownerObject.Value)
     end
@@ -782,8 +864,9 @@ end
 local function findPlayerBase()
     if not Bases then return nil end
 
-    for i=1,5 do
+    for i = 1,5 do
         local base = Bases:FindFirstChild(tostring(i))
+
         if base and getBaseOwner(base) == player.Name then
             return base
         end
@@ -797,7 +880,7 @@ local function teleportToOwnedBase()
 
     if not base then
         status.Text = "Could not find your owned base!"
-        warn("[CART3R] No base found for "..player.Name)
+        warn("[Brainrot Teleporter] No base found for "..player.Name)
         return
     end
 
@@ -811,15 +894,23 @@ local function teleportToOwnedBase()
 
     root.CFrame = base:GetPivot()*CFrame.new(0,5,0)
     status.Text = "Returned to Base "..base.Name.."!"
-    print("[CART3R] Teleported to Base "..base.Name)
 end
 
+-- Pickup prompt connections
 local connectedPrompts = {}
 
 local function connectPickupPrompt(object)
-    if not object:IsA("ProximityPrompt") then return end
-    if object.Name:lower() ~= "pickupprompt" then return end
-    if connectedPrompts[object] then return end
+    if not object:IsA("ProximityPrompt") then
+        return
+    end
+
+    if object.Name:lower() ~= "pickupprompt" then
+        return
+    end
+
+    if connectedPrompts[object] then
+        return
+    end
 
     connectedPrompts[object] = true
 
@@ -828,32 +919,44 @@ local function connectPickupPrompt(object)
             return
         end
 
-        print("[CART3R] Pickup prompt activated!")
         teleportToOwnedBase()
     end)
 end
 
-local function updateHopButton()
+-- PART 3 OF 3
+
+-- Auto Hop button
+updateHopButton = function()
     if autoHopEnabled then
-        catalogHopButton.Text = "AUTO HOP: ON | "..tostring(selectedCatalog or "")
-        catalogHopButton.BackgroundColor3 = Color3.fromRGB(35,115,65)
+        catalogHopButton.Text =
+            "AUTO HOP: ON | "..tostring(selectedCatalog or "")
+
+        catalogHopButton.BackgroundColor3 =
+            Color3.fromRGB(35,115,65)
     else
         catalogHopButton.Text = selectedCatalog
             and "AUTO HOP: OFF"
             or "AUTO HOP: OFF | SELECT A BRAINROT FIRST"
-        catalogHopButton.BackgroundColor3 = Color3.fromRGB(65,40,42)
+
+        catalogHopButton.BackgroundColor3 =
+            Color3.fromRGB(65,40,42)
     end
 end
 
 local function stopAutoHop(message)
     autoHopEnabled = false
     hopBusy = false
+    saveState()
     updateHopButton()
     status.Text = message or "Auto Hop disabled"
 end
 
+-- Find another public server and join it
 local function hopOnce()
-    if hopBusy or not autoHopEnabled then return end
+    if hopBusy or not autoHopEnabled then
+        return
+    end
+
     hopBusy = true
 
     local serverId = findRandomServer()
@@ -864,7 +967,9 @@ local function hopOnce()
         return
     end
 
-    status.Text = "Preparing automatic reload..."
+    status.Text = "Saving target and preparing reload..."
+
+    saveState()
 
     if not queueScriptForTeleport() then
         status.Text = "Teleport queue failed; check executor support."
@@ -898,18 +1003,8 @@ local function hopOnce()
     end)
 end
 
-local function startAutoHop()
-    if not selectedCatalog then
-        status.Text = "Select a catalogue brainrot first!"
-        return
-    end
-
-    if autoHopEnabled then return end
-
-    autoHopEnabled = true
-    updateHopButton()
-    status.Text = "Looking for "..selectedCatalog
-
+-- Auto Hop loop
+local function runAutoHopLoop()
     task.spawn(function()
         while autoHopEnabled do
             if targetIsHere() then
@@ -921,6 +1016,24 @@ local function startAutoHop()
             task.wait(12)
         end
     end)
+end
+
+local function startAutoHop()
+    if not selectedCatalog then
+        status.Text = "Select a catalogue brainrot first!"
+        return
+    end
+
+    if autoHopEnabled then
+        return
+    end
+
+    autoHopEnabled = true
+    saveState()
+    updateHopButton()
+
+    status.Text = "Looking for "..selectedCatalog
+    runAutoHopLoop()
 end
 
 catalogHopButton.Activated:Connect(function()
@@ -936,6 +1049,7 @@ catalogHopButton.Activated:Connect(function()
     end
 end)
 
+-- Draggable GUI
 local function makeDraggable(object,dragArea)
     local dragging = false
     local dragStart
@@ -967,6 +1081,7 @@ local function makeDraggable(object,dragArea)
     UserInputService.InputChanged:Connect(function(input)
         if dragging and input == dragInput then
             local delta = input.Position-dragStart
+
             object.Position = UDim2.new(
                 startPosition.X.Scale,
                 startPosition.X.Offset+delta.X,
@@ -980,15 +1095,14 @@ end
 makeDraggable(main,title)
 makeDraggable(openButton,openButton)
 
+-- Connect pickup prompts already in the game
 math.randomseed(os.clock()*100000)
 
--- Connect every existing pickup prompt.
 if brainrots then
     for _,object in ipairs(brainrots:GetDescendants()) do
         connectPickupPrompt(object)
     end
 
-    -- Connect prompts added later, including prompts inside new models.
     brainrots.DescendantAdded:Connect(function(object)
         connectPickupPrompt(object)
     end)
@@ -1008,38 +1122,32 @@ if brainrots then
     end)
 end
 
--- Refresh catalogue when its search changes.
+-- Initial refresh
 catalogSearch:GetPropertyChangedSignal("Text"):Connect(refreshCatalog)
 
 refreshList()
 refreshCatalog()
 updateHopButton()
 
--- Resume Auto Hop after the queued script reloads in the new server.
+-- Restore Auto Hop after script reload
 if autoHopEnabled and selectedCatalog then
     task.spawn(function()
         task.wait(3)
 
-        if not autoHopEnabled then return end
+        if not autoHopEnabled then
+            return
+        end
 
         if targetIsHere() then
             stopAutoHop("Found "..selectedCatalog.." in this server!")
             return
         end
 
-        while autoHopEnabled do
-            if targetIsHere() then
-                stopAutoHop("Found "..selectedCatalog.." in this server!")
-                break
-            end
-
-            hopOnce()
-            task.wait(12)
-        end
+        runAutoHopLoop()
     end)
 end
 
--- Release the busy flag if Roblox reports a teleport failure.
+-- Handle teleport failures
 pcall(function()
     TeleportService.TeleportInitFailed:Connect(function(
         teleportPlayer,
@@ -1048,6 +1156,7 @@ pcall(function()
     )
         if teleportPlayer == player then
             hopBusy = false
+
             if autoHopEnabled then
                 status.Text = "Teleport failed; retrying..."
                 warn("[Brainrot Teleporter] "..tostring(errorMessage))
@@ -1057,13 +1166,13 @@ pcall(function()
 end)
 
 print("====================================")
-print("CART3R.JAILBREAK")
-print("BRAINROT TELEPORTER V5.3")
+print("BRAINROT TELEPORTER V5.4")
 print("SERVER BRAINROTS: ENABLED")
 print("RARITY: ENABLED")
 print("MONEY/SEC: ENABLED")
 print("SORTING: ENABLED")
 print("PICKUP TO OWNED BASE: ENABLED")
 print("VARIATION CATALOGUE: ENABLED")
-print("AUTO HOP: TELEPORT QUEUE ENABLED")
+print("AUTO HOP: ENABLED")
+print("JSON STATE PERSISTENCE: ENABLED")
 print("====================================")
