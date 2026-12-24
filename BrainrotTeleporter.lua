@@ -1,5 +1,5 @@
--- BRAINROT TELEPORTER V5.4
--- PART 1 OF 3
+-- BRAINROT TELEPORTER V5.5
+-- PART 1 OF 4
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -47,6 +47,11 @@ local visitedServers = {}
 local currentTab = "Server"
 local dropdownOpen = false
 
+-- Catalogue refresh state
+local catalogDirty = true
+local catalogRefreshPending = false
+local refreshCatalog
+
 local function saveState()
     local state = {
         target = selectedCatalog,
@@ -73,7 +78,7 @@ end
 
 local rarityRanks = {
     Common = 1, Uncommon = 2, Rare = 3, Epic = 4,
-    Legendary = 5, Mythic = 6, Secret = 7, God = 8, OG = 9
+    Legendary = 5, Mythic = 6, God = 7, Secret = 8, OG = 9
 }
 
 local variations = {
@@ -217,6 +222,10 @@ catalogTab.Activated:Connect(function()
     catalogPanel.Visible = true
     catalogTab.BackgroundColor3 = Color3.fromRGB(190,30,60)
     serverTab.BackgroundColor3 = Color3.fromRGB(45,45,53)
+
+    if catalogDirty and refreshCatalog then
+        refreshCatalog()
+    end
 end)
 
 local function makeSearch(parent,placeholder)
@@ -374,6 +383,8 @@ local function sortBrainrots(models)
         end
     end)
 end
+
+-- PART 2 OF 4
 
 -- Server list controls
 local sortOptions = {"A-Z","Z-A","Best Rarity","Most Income"}
@@ -610,40 +621,36 @@ catalogPadding.PaddingLeft = UDim.new(0,7)
 catalogPadding.PaddingRight = UDim.new(0,7)
 catalogPadding.PaddingBottom = UDim.new(0,7)
 catalogPadding.Parent = catalogList
--- PART 2 OF 3
 
 local updateHopButton
 
+-- Build the spawned-name lookup ONCE per catalogue refresh.
 local function getCatalogEntries()
     local entries = {}
     local root = ReplicatedStorage:FindFirstChild("Brainrots")
     if not root then return entries end
 
+    local spawnedNames = {}
+
+    if brainrots then
+        for _,spawned in ipairs(brainrots:GetChildren()) do
+            if spawned:IsA("Model") then
+                spawnedNames[spawned.Name] = true
+            end
+        end
+    end
+
     for _,folder in ipairs(root:GetChildren()) do
         if folder:IsA("Folder") and variationColors[folder.Name] then
             for _,model in ipairs(folder:GetChildren()) do
-                if model:IsA("Model") then
-                    local alreadySpawned = false
-
-                    if brainrots then
-                        for _,spawned in ipairs(brainrots:GetChildren()) do
-                            if spawned:IsA("Model")
-                            and spawned.Name == model.Name then
-                                alreadySpawned = true
-                                break
-                            end
-                        end
-                    end
-
-                    if not alreadySpawned then
-                        table.insert(entries,{
-                            Name = model.Name,
-                            Variation = folder.Name,
-                            Color = variationColors[folder.Name],
-                            Rarity = getRarity(model),
-                            Income = getIncomeNumber(getMoneyPerSecond(model))
-                        })
-                    end
+                if model:IsA("Model") and not spawnedNames[model.Name] then
+                    table.insert(entries,{
+                        Name = model.Name,
+                        Variation = folder.Name,
+                        Color = variationColors[folder.Name],
+                        Rarity = getRarity(model),
+                        Income = getIncomeNumber(getMoneyPerSecond(model))
+                    })
                 end
             end
         end
@@ -652,7 +659,8 @@ local function getCatalogEntries()
     return entries
 end
 
-local function refreshCatalog()
+refreshCatalog = function()
+    catalogDirty = false
     clearButtons(catalogList)
 
     local query = catalogSearch.Text:lower()
@@ -726,7 +734,29 @@ local function refreshCatalog()
     end
 end
 
-catalogSearch:GetPropertyChangedSignal("Text"):Connect(refreshCatalog)
+-- Only refresh automatically for actual brainrot additions/removals.
+-- Multiple changes close together are combined into one refresh.
+local function scheduleCatalogRefresh()
+    catalogDirty = true
+
+    if currentTab ~= "Catalog" or catalogRefreshPending then
+        return
+    end
+
+    catalogRefreshPending = true
+
+    task.delay(0.5,function()
+        catalogRefreshPending = false
+
+        if currentTab == "Catalog" and catalogDirty then
+            refreshCatalog()
+        end
+    end)
+end
+
+catalogSearch:GetPropertyChangedSignal("Text"):Connect(function()
+    refreshCatalog()
+end)
 
 catalogSortButton.Activated:Connect(function()
     local i = table.find(sortOptions,currentSort) or 1
@@ -741,6 +771,8 @@ variationButton.Activated:Connect(function()
     variationButton.Text = "Variation: "..selectedVariation.." ▾"
     refreshCatalog()
 end)
+
+-- PART 3 OF 4
 
 -- Public server finder
 local function getRequestFunction()
@@ -948,7 +980,7 @@ local function connectPickupPrompt(object)
     end)
 end
 
--- PART 3 OF 3
+-- PART 4 OF 4
 
 -- Auto Hop button
 updateHopButton = function()
@@ -1136,24 +1168,24 @@ if brainrots then
         connectPickupPrompt(object)
     end)
 
-    search:GetPropertyChangedSignal("Text"):Connect(refreshList)
-
+    -- Refresh the server list and catalogue after a brainrot is added.
     brainrots.ChildAdded:Connect(function()
-        task.wait(0.2)
-        refreshList()
-        refreshCatalog()
+        task.delay(0.2,function()
+            refreshList()
+            scheduleCatalogRefresh()
+        end)
     end)
 
+    -- Refresh the server list and catalogue after a brainrot is removed.
     brainrots.ChildRemoved:Connect(function()
-        task.wait(0.2)
-        refreshList()
-        refreshCatalog()
+        task.delay(0.2,function()
+            refreshList()
+            scheduleCatalogRefresh()
+        end)
     end)
 end
 
 -- Initial refresh
-catalogSearch:GetPropertyChangedSignal("Text"):Connect(refreshCatalog)
-
 refreshList()
 refreshCatalog()
 updateHopButton()
@@ -1202,13 +1234,14 @@ pcall(function()
 end)
 
 print("====================================")
-print("BRAINROT TELEPORTER V5.4")
+print("BRAINROT TELEPORTER V5.5")
 print("SERVER BRAINROTS: ENABLED")
 print("RARITY: ENABLED")
 print("MONEY/SEC: ENABLED")
 print("SORTING: ENABLED")
 print("PICKUP TO OWNED BASE: ENABLED")
 print("VARIATION CATALOGUE: ENABLED")
+print("CATALOGUE EVENT REFRESH: ENABLED")
 print("AUTO HOP: ENABLED")
 print("JSON STATE PERSISTENCE: ENABLED")
 print("====================================")
