@@ -78,7 +78,7 @@ end
 
 local rarityRanks = {
     Common = 1, Uncommon = 2, Rare = 3, Epic = 4,
-    Legendary = 5, Mythic = 6, God = 7, Secret = 8, OG = 9
+    Legendary = 5, Mythic = 6, Secret = 7, God = 8, OG = 9
 }
 
 local variations = {
